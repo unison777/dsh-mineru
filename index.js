@@ -18,6 +18,7 @@
  * @module @unison777/dsh-mineru
  */
 import { readFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { detectEnvironment } from './environment.js'
 
@@ -33,6 +34,16 @@ const PRIMARY_TOOL = 'mcp__mineru__mineru_parse'
 const TOOL_CALL_TIMEOUT_MS = 180000
 /** Let sibling server rows (for example `mcp-server-mineru`) register before we do. */
 const REGISTRATION_GRACE_MS = 150
+/** Package and public repository the settings page checks for updates. */
+const PACKAGE_NAME = '@unison777/dsh-mineru'
+const GITHUB_REPO = 'unison777/dsh-mineru'
+const GITHUB_URL = `https://github.com/${GITHUB_REPO}`
+/** Network budget for one update check. */
+const UPDATE_CHECK_TIMEOUT_MS = 12000
+/** An update left in `updating` longer than this is reported as failed. */
+const UPDATE_STALE_MS = 10 * 60 * 1000
+/** Survives the old plugin instance being disposed during a hot update. */
+const UPDATE_STATE_KEY = Symbol.for('@unison777/dsh-mineru/update-state')
 /** Upper bound accepted for a pasted key. */
 const MAX_KEY_LENGTH = 200
 /** Minimum accepted length; MinerU keys are `sk-` plus a long token. */
@@ -142,6 +153,362 @@ function mcpVersion(entryFile) {
     directory = parent
   }
   return 'unknown'
+}
+
+/**
+ * Parse a semver version or `v`-prefixed release tag.
+ *
+ * @param value - candidate version text.
+ * @returns parsed parts, or undefined for non-semver tags.
+ */
+function parseSemver(value) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(value).trim())
+  if (match === null) return undefined
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] === undefined ? [] : match[4].split('.'),
+  }
+}
+
+/**
+ * Compare two parsed semver values, including prerelease identifiers.
+ *
+ * @param left - first parsed version.
+ * @param right - second parsed version.
+ * @returns negative, zero, or positive ordering value.
+ */
+function compareSemver(left, right) {
+  for (const key of ['major', 'minor', 'patch']) {
+    if (left[key] !== right[key]) return left[key] - right[key]
+  }
+  const leftPre = left.prerelease
+  const rightPre = right.prerelease
+  if (leftPre.length === 0 && rightPre.length === 0) return 0
+  if (leftPre.length === 0) return 1
+  if (rightPre.length === 0) return -1
+  const length = Math.max(leftPre.length, rightPre.length)
+  for (let index = 0; index < length; index += 1) {
+    const a = leftPre[index]
+    const b = rightPre[index]
+    if (a === undefined) return -1
+    if (b === undefined) return 1
+    if (a === b) continue
+    const aNumeric = /^\d+$/.test(a)
+    const bNumeric = /^\d+$/.test(b)
+    if (aNumeric && bNumeric) return Number(a) - Number(b)
+    if (aNumeric) return -1
+    if (bNumeric) return 1
+    return a < b ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * Pick the highest semver tag from GitHub's tag list.
+ *
+ * @param tags - tag objects from the GitHub API.
+ * @returns tag name, version text, and parsed value, or undefined.
+ */
+function latestSemverTag(tags) {
+  let best
+  for (const item of Array.isArray(tags) ? tags : []) {
+    const name = typeof item?.name === 'string' ? item.name : ''
+    const parsed = parseSemver(name)
+    if (parsed === undefined) continue
+    if (best === undefined || compareSemver(parsed, best.parsed) > 0) {
+      best = { name, version: name.replace(/^v/, ''), parsed }
+    }
+  }
+  return best
+}
+
+/**
+ * Read the repository's tags through Git (the same transport DSH uses to
+ * install GitHub bundles), avoiding Node's TLS trust store.
+ *
+ * @returns raw Git stdout listing tag refs.
+ */
+function readRemoteTags() {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      ['ls-remote', '--tags', '--refs', `https://github.com/${GITHUB_REPO}.git`],
+      {
+        timeout: UPDATE_CHECK_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024,
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: '0',
+          GCM_INTERACTIVE: 'never',
+        },
+      },
+      (error, stdout, stderr) => {
+        if (error === null) {
+          resolve(String(stdout))
+          return
+        }
+        if (error.killed === true || error.signal !== null && error.signal !== undefined) {
+          reject(new Error(`git ls-remote timed out after ${UPDATE_CHECK_TIMEOUT_MS}ms`))
+          return
+        }
+        const detail = String(stderr ?? '').trim() || String(error.message ?? error)
+        reject(new Error(`git ls-remote failed: ${shortenDiagnostic(detail, 300)}`))
+      },
+    )
+  })
+}
+
+/**
+ * Ask GitHub which tagged release is newest and compare it with this plugin.
+ *
+ * @returns current/latest version facts.
+ */
+async function checkForUpdate() {
+  const output = await readRemoteTags()
+  const tags = output.split(/\r?\n/)
+    .map((line) => /refs\/tags\/(.+)$/.exec(line.trim())?.[1] ?? '')
+    .filter((name) => name !== '')
+    .map((name) => ({ name }))
+  const latest = latestSemverTag(tags)
+  if (latest === undefined) throw new Error('no semver release tags found')
+  const current = parseSemver(PACKAGE_VERSION)
+  const hasUpdate = current === undefined
+    ? latest.version !== PACKAGE_VERSION
+    : compareSemver(latest.parsed, current) > 0
+  return {
+    currentVersion: PACKAGE_VERSION,
+    latestVersion: latest.version,
+    latestTag: latest.name,
+    hasUpdate,
+    repoUrl: GITHUB_URL,
+    releaseUrl: `${GITHUB_URL}/releases/tag/${encodeURIComponent(latest.name)}`,
+    checkedAt: new Date().toISOString(),
+  }
+}
+
+/**
+ * Process-wide update state shared across the old and newly loaded plugin
+ * instances during a hot update.
+ *
+ * @returns mutable update state.
+ */
+function sharedUpdateState() {
+  let state = globalThis[UPDATE_STATE_KEY]
+  if (state === undefined || state === null || typeof state !== 'object') {
+    state = {
+      phase: 'idle',
+      fromVersion: '',
+      targetVersion: '',
+      latestVersion: '',
+      latestTag: '',
+      hasUpdate: false,
+      error: '',
+      application: '',
+      restartRequired: false,
+      checkedAt: 0,
+      startedAt: 0,
+      finishedAt: 0,
+    }
+    globalThis[UPDATE_STATE_KEY] = state
+  }
+  return state
+}
+
+/**
+ * Public copy of the shared update state.
+ *
+ * @returns update snapshot for status responses.
+ */
+function updateSnapshot() {
+  const state = sharedUpdateState()
+  if (state.phase === 'updating' && Date.now() - state.startedAt > UPDATE_STALE_MS) {
+    state.phase = 'failed'
+    state.error = 'update timed out'
+    state.finishedAt = Date.now()
+  }
+  return {
+    phase: state.phase,
+    fromVersion: state.fromVersion,
+    targetVersion: state.targetVersion,
+    latestVersion: state.latestVersion,
+    latestTag: state.latestTag,
+    hasUpdate: state.hasUpdate,
+    error: state.error,
+    application: state.application,
+    restartRequired: state.restartRequired,
+    checkedAt: state.checkedAt,
+    startedAt: state.startedAt,
+    finishedAt: state.finishedAt,
+  }
+}
+
+/**
+ * Shorten long pnpm diagnostics to the tail where the actual error lives.
+ *
+ * @param value - diagnostic text.
+ * @param limit - maximum characters kept.
+ * @returns trimmed diagnostic.
+ */
+function shortenDiagnostic(value, limit = 600) {
+  const text = String(value ?? '').trim()
+  if (text.length <= limit) return text
+  return `…${text.slice(-limit)}`
+}
+
+/**
+ * Extract a readable message from a plugin-manager ChangeResult.
+ *
+ * @param result - result returned by `installBundle`.
+ * @returns operator-facing error text.
+ */
+function describeChangeFailure(result) {
+  if (result === null || typeof result !== 'object') return 'plugin manager returned no result'
+  const error = result.error
+  if (error !== null && typeof error === 'object') {
+    for (const key of ['diagnostic', 'message']) {
+      if (typeof error[key] === 'string' && error[key].trim() !== '') return shortenDiagnostic(error[key])
+    }
+    if (typeof error.code === 'string') return error.code
+  }
+  if (typeof error === 'string' && error.trim() !== '') return shortenDiagnostic(error)
+  const output = result.packageResult?.output
+  if (typeof output === 'string' && output.trim() !== '') return shortenDiagnostic(output)
+  return `plugin manager reported ${String(result.application ?? 'failure')}`
+}
+
+/**
+ * Check GitHub for a newer release and remember the result in the shared state.
+ *
+ * @param ctx - Host plugin context.
+ * @param runtime - state returned by {@link createRuntime}.
+ * @returns fresh status payload, or a failure response.
+ */
+async function checkUpdateAction(ctx, runtime) {
+  const current = updateSnapshot()
+  if (current.phase === 'updating') {
+    return failure('mineru/update-in-progress', 'an update is already running')
+  }
+  let info
+  try {
+    info = await checkForUpdate()
+  } catch (error) {
+    return failure('mineru/update-check-failed', error instanceof Error ? error.message : String(error))
+  }
+  Object.assign(sharedUpdateState(), {
+    phase: info.hasUpdate ? 'available' : 'upToDate',
+    fromVersion: PACKAGE_VERSION,
+    targetVersion: info.hasUpdate ? info.latestVersion : '',
+    latestVersion: info.latestVersion,
+    latestTag: info.latestTag,
+    hasUpdate: info.hasUpdate,
+    error: '',
+    application: '',
+    restartRequired: false,
+    checkedAt: Date.now(),
+    startedAt: 0,
+    finishedAt: 0,
+  })
+  return readStatus(ctx, runtime)
+}
+
+/**
+ * Start installing the newest GitHub tag in the background, then return the
+ * current status immediately. The page polls `/api/mineru/state` while the
+ * shared update state says `updating`; the plugin may be reloaded meanwhile.
+ *
+ * @param ctx - Host plugin context.
+ * @param runtime - state returned by {@link createRuntime}.
+ * @returns status payload with phase `updating`, or a failure response.
+ */
+async function startUpdateAction(ctx, runtime) {
+  const current = updateSnapshot()
+  if (current.phase === 'updating') {
+    return failure('mineru/update-in-progress', 'an update is already running')
+  }
+  const manager = ctx.get('pluginManager')
+  if (manager === undefined || manager === null || typeof manager.installBundle !== 'function') {
+    return failure('mineru/plugin-manager-missing', 'plugin-manager service is not mounted in this profile')
+  }
+  let info
+  try {
+    info = await checkForUpdate()
+  } catch (error) {
+    return failure('mineru/update-check-failed', error instanceof Error ? error.message : String(error))
+  }
+  if (info.hasUpdate !== true) {
+    Object.assign(sharedUpdateState(), {
+      phase: 'upToDate',
+      fromVersion: PACKAGE_VERSION,
+      targetVersion: '',
+      latestVersion: info.latestVersion,
+      latestTag: info.latestTag,
+      hasUpdate: false,
+      error: '',
+      application: '',
+      restartRequired: false,
+      checkedAt: Date.now(),
+      startedAt: 0,
+      finishedAt: Date.now(),
+    })
+    return readStatus(ctx, runtime)
+  }
+  const state = sharedUpdateState()
+  const targetVersion = info.latestVersion
+  const targetTag = info.latestTag
+  Object.assign(state, {
+    phase: 'updating',
+    fromVersion: PACKAGE_VERSION,
+    targetVersion,
+    latestVersion: info.latestVersion,
+    latestTag: info.latestTag,
+    hasUpdate: true,
+    error: '',
+    application: '',
+    restartRequired: false,
+    checkedAt: Date.now(),
+    startedAt: Date.now(),
+    finishedAt: 0,
+  })
+  const spec = `github:${GITHUB_REPO}#${targetTag}`
+  const expected = { name: PACKAGE_NAME, version: targetVersion }
+  void Promise.resolve()
+    .then(() => manager.installBundle(spec, { enabled: true, expected }))
+    .then(
+      (result) => {
+        const application = result !== null && typeof result === 'object' ? result.application : undefined
+        if (application === 'applied' || application === 'restart-required' || application === 'overridden') {
+          Object.assign(state, {
+            phase: 'updated',
+            hasUpdate: false,
+            application,
+            restartRequired: application === 'restart-required',
+            error: '',
+            finishedAt: Date.now(),
+          })
+        } else {
+          Object.assign(state, {
+            phase: 'failed',
+            hasUpdate: true,
+            application: application ?? 'failed',
+            error: describeChangeFailure(result),
+            finishedAt: Date.now(),
+          })
+        }
+      },
+      (error) => {
+        Object.assign(state, {
+          phase: 'failed',
+          hasUpdate: true,
+          application: 'failed',
+          error: shortenDiagnostic(error instanceof Error ? error.message : String(error)),
+          finishedAt: Date.now(),
+        })
+      },
+    )
+  return readStatus(ctx, runtime)
 }
 
 /**
@@ -407,6 +774,8 @@ async function readStatus(ctx, runtime) {
       managerAvailable,
     canEdit: credential.canEdit,
     entryAvailable: managerAvailable,
+    update: updateSnapshot(),
+    repoUrl: GITHUB_URL,
   }
 }
 
@@ -514,6 +883,14 @@ async function handleState(ctx, runtime, request) {
     }
     if (body.action === 'configure') {
       const result = await configureEnvironment(ctx, runtime)
+      return result instanceof Response ? result : jsonResponse({ ok: true, value: result })
+    }
+    if (body.action === 'checkUpdate') {
+      const result = await checkUpdateAction(ctx, runtime)
+      return result instanceof Response ? result : jsonResponse({ ok: true, value: result })
+    }
+    if (body.action === 'update') {
+      const result = await startUpdateAction(ctx, runtime)
       return result instanceof Response ? result : jsonResponse({ ok: true, value: result })
     }
     return failure('mineru/unknown-action', `Unknown action ${String(body.action)}`)

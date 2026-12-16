@@ -2,9 +2,9 @@
  * Browser half of the MinerU bundle.
  *
  * Registers one `settings.section` page with what a user needs: the detected
- * runtime (with a one-click repair), a masked API-key field written by the Host
- * into the `mcp-mineru` row, and the version facts of the plugin, the MCP
- * server, and the connection.
+ * runtime (with a one-click repair), a masked API-key field stored in DSH's
+ * credentials service, version facts of the plugin / MCP server / connection,
+ * and release-update controls backed by GitHub and DSH's plugin manager.
  *
  * The page talks to the Host through the authenticated `/api` bridge only;
  * the stored key itself never reaches the page.
@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const STYLE_ID = '@unison777/dsh-mineru/settings.css'
     const ENDPOINT = '/api/mineru/state'
+    const GITHUB_URL = 'https://github.com/unison777/dsh-mineru'
 
     const CSS = [
       '.dshMinu_section{display:flex;flex-direction:column;width:100%;}',
@@ -35,6 +36,10 @@ window.__ModuleLoader__.load({
       '.dshMinu_btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-1);}',
       '.dshMinu_btn:disabled{color:var(--dsw-alias-label-secondary);cursor:default;opacity:.6;}',
       '.dshMinu_btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;}',
+      '.dshMinu_btnPrimary{background:var(--dsw-alias-brand-primary);border-color:transparent;color:#fff;}',
+      '.dshMinu_btnPrimary:hover:not(:disabled){background:var(--dsw-alias-brand-primary);filter:brightness(1.08);}',
+      '.dshMinu_btnLink{display:inline-flex;align-items:center;text-decoration:none;}',
+      '.dshMinu_actions{margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
       '.dshMinu_quiet{flex:none;font:inherit;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);background:transparent;border:none;padding:4px 0;cursor:pointer;}',
       '.dshMinu_quiet:hover{color:var(--dsw-alias-label-primary);}',
       '.dshMinu_notice{margin-top:8px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary);}',
@@ -99,6 +104,24 @@ window.__ModuleLoader__.load({
           configuring: '配置中…',
           configured: '运行环境已写入，MCP 会自动重连。',
         },
+        update: {
+          title: '插件更新',
+          desc: '从 GitHub 检查 @unison777/dsh-mineru 的新版本；点击「更新」会通过 DSH 插件管理器安装并重新加载插件。',
+          check: '检查更新',
+          checking: '检查中…',
+          update: '更新',
+          updating: '更新中…',
+          github: '前往 GitHub',
+          idle: '尚未检查更新。',
+          upToDate: '已是最新版本（v{version}）。',
+          available: '发现新版本 v{latest}（当前 v{current}）。',
+          updatingTo: '正在更新到 v{target}，请稍候…',
+          updated: '已更新到 v{target}。',
+          reloading: '更新完成，正在重新加载插件…',
+          restartRequired: '已更新到 v{target}，重启 DeepSeek Harness 后生效。',
+          failed: '更新失败：{error}',
+          timeout: '等待更新超时，请稍后重新打开插件页查看版本。',
+        },
         links: {
           official: 'MinerU 官网',
           apiKey: '获取 API Key',
@@ -116,6 +139,10 @@ window.__ModuleLoader__.load({
           saveFailed: '写入配置失败：',
           configureFailed: '运行环境写入失败：',
           statusFailed: '读取插件状态失败。',
+          updateUnavailable: '当前 profile 未加载 plugin-manager，无法执行更新。',
+          updateInProgress: '更新正在进行中，请稍候。',
+          updateCheckFailed: '检查更新失败：',
+          updateStartFailed: '启动更新失败：',
           generic: '操作失败，请稍后重试。',
         },
       },
@@ -166,6 +193,24 @@ window.__ModuleLoader__.load({
           configuring: 'Configuring…',
           configured: 'Runtime written; the MCP connection reconnects automatically.',
         },
+        update: {
+          title: 'Plugin updates',
+          desc: 'Check GitHub for a newer @unison777/dsh-mineru release. Updating installs it through DSH’s plugin manager and reloads the plugin.',
+          check: 'Check for updates',
+          checking: 'Checking…',
+          update: 'Update',
+          updating: 'Updating…',
+          github: 'Open GitHub',
+          idle: 'Not checked yet.',
+          upToDate: 'Up to date (v{version}).',
+          available: 'New version v{latest} available (current v{current}).',
+          updatingTo: 'Updating to v{target}, please wait…',
+          updated: 'Updated to v{target}.',
+          reloading: 'Update installed; reloading the plugin…',
+          restartRequired: 'Updated to v{target}; restart DeepSeek Harness to apply it.',
+          failed: 'Update failed: {error}',
+          timeout: 'Timed out waiting for the update. Reopen the plugin page to check the version.',
+        },
         links: {
           official: 'MinerU website',
           apiKey: 'Get an API key',
@@ -183,6 +228,10 @@ window.__ModuleLoader__.load({
           saveFailed: 'Writing configuration failed: ',
           configureFailed: 'Writing the runtime failed: ',
           statusFailed: 'Reading plugin status failed.',
+          updateUnavailable: 'This profile has no plugin-manager, so the update cannot run.',
+          updateInProgress: 'An update is already running; please wait.',
+          updateCheckFailed: 'Checking for updates failed: ',
+          updateStartFailed: 'Starting the update failed: ',
           generic: 'The operation failed. Try again.',
         },
       },
@@ -237,8 +286,8 @@ window.__ModuleLoader__.load({
     /**
      * Call the Host settings endpoint.
      *
-     * @param action - `status` or `save`.
-     * @param apiKey - submitted key for `save`; omit for `status`.
+     * @param action - endpoint action such as `status`, `save`, `checkUpdate`, or `update`.
+     * @param apiKey - submitted key for `save`; omit for other actions.
      * @returns the value envelope from the Host.
      */
     async function request(action, apiKey) {
@@ -267,6 +316,19 @@ window.__ModuleLoader__.load({
         throw error
       }
       return payload.value
+    }
+
+    /**
+     * Replace `{name}` placeholders in one localized message.
+     *
+     * @param template - message with optional placeholders.
+     * @param values - replacement values.
+     * @returns filled message.
+     */
+    function fill(template, values) {
+      return String(template).replace(/\{(\w+)\}/g, (whole, key) => (
+        Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : whole
+      ))
     }
 
     /**
@@ -301,6 +363,14 @@ window.__ModuleLoader__.load({
       if (code === 'mineru/status-failed') return errors.statusFailed
       if (code === 'mineru/save-failed') {
         return `${errors.saveFailed}${error instanceof Error ? error.message : String(error)}`
+      }
+      if (code === 'mineru/plugin-manager-missing') return errors.updateUnavailable
+      if (code === 'mineru/update-in-progress') return errors.updateInProgress
+      if (code === 'mineru/update-check-failed') {
+        return `${errors.updateCheckFailed}${error instanceof Error ? error.message : String(error)}`
+      }
+      if (code === 'mineru/update-failed' || code === 'mineru/update-start-failed') {
+        return `${errors.updateStartFailed}${error instanceof Error ? error.message : String(error)}`
       }
       return errors.generic
     }
@@ -384,8 +454,13 @@ window.__ModuleLoader__.load({
         const [busy, setBusy] = React.useState(false)
         const [confirmClear, setConfirmClear] = React.useState(false)
         const [refreshTick, setRefreshTick] = React.useState(0)
+        const [checkingUpdate, setCheckingUpdate] = React.useState(false)
+        const [updateError, setUpdateError] = React.useState('')
 
         const text = contentOf(snapshot)
+        const update = status === null ? null : status.update ?? null
+        const updatePhase = update === null ? 'none' : update.phase
+        const updating = updatePhase === 'updating'
 
         React.useEffect(
           () => ctx.locale.subscribe(() => setSnapshot(ctx.locale.getSnapshot())),
@@ -475,7 +550,63 @@ window.__ModuleLoader__.load({
           return () => clearTimeout(timer)
         }, [refreshTick])
 
-        const editDisabled = busy || status === null || status.canEdit !== true
+        React.useEffect(() => {
+          if (updatePhase !== 'updating') return undefined
+          let alive = true
+          let attempts = 0
+          const timer = setInterval(() => {
+            attempts += 1
+            if (attempts > 120) {
+              clearInterval(timer)
+              if (alive) setUpdateError(contentOf(ctx.locale.getSnapshot()).update.timeout)
+              return
+            }
+            request('status').then(
+              (value) => {
+                if (!alive) return
+                setStatus(value)
+                if (value.update === undefined || value.update === null || value.update.phase !== 'updating') {
+                  setUpdateError('')
+                }
+              },
+              () => {
+                // The plugin route can disappear briefly while the new version reloads.
+              },
+            )
+          }, 1500)
+          return () => {
+            alive = false
+            clearInterval(timer)
+          }
+        }, [updatePhase])
+
+        const checkUpdate = async () => {
+          if (busy || checkingUpdate || updating) return
+          setCheckingUpdate(true)
+          setUpdateError('')
+          try {
+            const value = await request('checkUpdate')
+            setStatus(value)
+          } catch (failure) {
+            setUpdateError(messageFor(failure, text))
+          } finally {
+            setCheckingUpdate(false)
+          }
+        }
+
+        const startUpdate = async () => {
+          if (busy || checkingUpdate || updating) return
+          setUpdateError('')
+          try {
+            const value = await request('update')
+            setStatus(value)
+          } catch (failure) {
+            setUpdateError(messageFor(failure, text))
+          }
+        }
+
+        const editDisabled = busy || updating || status === null || status.canEdit !== true
+        const updateAvailable = update !== null && update.hasUpdate === true && (update.phase === 'available' || update.phase === 'failed')
         const keyHint = status === null
           ? text.version.loading
           : status.keyConfigured
@@ -491,6 +622,26 @@ window.__ModuleLoader__.load({
           : environment === null
             ? text.version.loading
             : environmentMessageFor(environment, text)
+        let updateMessage = text.update.idle
+        if (status === null) updateMessage = text.version.loading
+        else if (updateError !== '') updateMessage = updateError
+        else if (update !== null) {
+          if (update.phase === 'available') {
+            updateMessage = fill(text.update.available, { latest: update.latestVersion, current: status.pluginVersion })
+          } else if (update.phase === 'upToDate') {
+            updateMessage = fill(text.update.upToDate, { version: status.pluginVersion })
+          } else if (update.phase === 'updating') {
+            updateMessage = fill(text.update.updatingTo, { target: update.targetVersion })
+          } else if (update.phase === 'updated') {
+            updateMessage = update.restartRequired
+              ? fill(text.update.restartRequired, { target: update.targetVersion })
+              : status.pluginVersion === update.targetVersion
+                ? fill(text.update.updated, { target: update.targetVersion })
+                : text.update.reloading
+          } else if (update.phase === 'failed') {
+            updateMessage = fill(text.update.failed, { error: update.error || 'unknown error' })
+          }
+        }
 
         return h(
           'div',
@@ -586,6 +737,7 @@ window.__ModuleLoader__.load({
                   disabled: busy,
                   onClick: () => {
                     setNotice('')
+                    setUpdateError('')
                     run('status')
                   },
                 },
@@ -603,6 +755,50 @@ window.__ModuleLoader__.load({
                 badge: true,
                 valueClass: status === null ? '' : status.connected ? 'dshMinu_ok' : 'dshMinu_off',
               }),
+            ),
+          ),
+          h(
+            Row,
+            { title: text.update.title },
+            Desc(text.update.desc),
+            h(
+              'div',
+              { className: 'dshMinu_actions' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dshMinu_btn',
+                  disabled: busy || checkingUpdate || updating,
+                  onClick: checkUpdate,
+                },
+                checkingUpdate ? text.update.checking : text.update.check,
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `dshMinu_btn${updateAvailable ? ' dshMinu_btnPrimary' : ''}`,
+                  disabled: busy || checkingUpdate || updating || !updateAvailable,
+                  onClick: startUpdate,
+                },
+                updating ? text.update.updating : text.update.update,
+              ),
+              h(
+                'a',
+                {
+                  className: 'dshMinu_btn dshMinu_btnLink',
+                  href: GITHUB_URL,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                },
+                text.update.github,
+              ),
+            ),
+            h(
+              'div',
+              { className: updateError !== '' || updatePhase === 'failed' ? 'dshMinu_error' : 'dshMinu_desc' },
+              updateMessage,
             ),
           ),
           h(
