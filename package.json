@@ -1,7 +1,7 @@
 {
   "name": "@unison777/dsh-mineru",
-  "version": "0.3.2",
-  "description": "MinerU 文档解析：自动探测 Node 与 mineru-mcp，设置页只需填 API Key。",
+  "version": "0.3.3",
+  "description": "MinerU 文档解析：自动探测 Node 与 mineru-mcp，通过 mcp-manager 注册服务，设置页只需填 API Key。",
   "icon": "./icon.svg",
   "type": "module",
   "main": "./index.js",
@@ -43,7 +43,8 @@
     "url": "https://github.com/unison777/dsh-mineru/issues"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=24",
+    "dsh": "^0.3.0-rc.2"
   },
   "dependencies": {
     "mineru-mcp": "^1.2.0"

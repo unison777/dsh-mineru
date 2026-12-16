@@ -1,32 +1,38 @@
 /**
- * Host half of the MinerU bundle.
+ * Host half of the MinerU bundle for DSH 0.3.x.
  *
- * Two contributions:
+ * Three contributions:
  * - the embedded `mineru` skill, so any session can load the MinerU workflow on
  *   demand without a copy under `$DSH_HOME/skills`;
+ * - a managed MCP server named `mineru`, registered for this plugin's lifetime
+ *   through `ctx.mcpManager.register()`. The API key is referenced as
+ *   `${credential:MINERU_API_KEY}` so the value never lives in config;
  * - one authenticated JSON endpoint under `/api/mineru/state`, which the
- *   settings page uses to read version facts, save the API key into the
- *   `mcp-mineru` row's `env.MINERU_API_KEY`, and apply the Node / mineru-mcp
- *   paths detected on this machine.
+ *   settings page uses to read version facts, save or clear the API key in the
+ *   credentials store, and retry runtime detection/registration.
  *
- * Writing through `ctx.configEditor.edit` keeps one source of truth: the
- * profile patch is updated, the Loader reconciles the row, and `dsh-mcp-client`
- * reconnects in place. The full key never leaves the Host; clients only receive
- * a masked hint.
+ * If the profile already declares a server named `mineru` (for example the
+ * native `mcp-server-mineru` row used by DSH 0.3 setups), the plugin attaches
+ * to that server instead of registering a duplicate name.
  *
  * @module @unison777/dsh-mineru
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { isPortable, resolveEnvironment } from './environment.js'
+import { detectEnvironment } from './environment.js'
 
-/** Loader entry id the bundle inserts for the MCP connection. */
-const MCP_ENTRY_ID = 'mcp-mineru'
+/** Managed server name and tool namespace. */
+const SERVER_NAME = 'mineru'
+/** Credential reference resolved by mcp-client's `${credential:...}` templates. */
+const CREDENTIAL_REF = 'MINERU_API_KEY'
 /** Exact Fetch route consumed by the settings page. */
 const ROUTE_PATH = '/api/mineru/state'
 /** Primary tool used as the connection probe. */
 const PRIMARY_TOOL = 'mcp__mineru__mineru_parse'
+/** Per-call budget passed to mcp-manager; PDF parsing can wait on the cloud. */
+const TOOL_CALL_TIMEOUT_MS = 180000
+/** Let sibling server rows (for example `mcp-server-mineru`) register before we do. */
+const REGISTRATION_GRACE_MS = 150
 /** Upper bound accepted for a pasted key. */
 const MAX_KEY_LENGTH = 200
 /** Minimum accepted length; MinerU keys are `sk-` plus a long token. */
@@ -103,33 +109,6 @@ function failure(code, message, details) {
 }
 
 /**
- * Resolve the `mcp-mineru` Loader entry.
- *
- * @param ctx - Host plugin context.
- * @returns the unique entry, or undefined when the row is absent or duplicated.
- */
-function mcpEntry(ctx) {
-  const editor = ctx.get('configEditor')
-  if (editor === undefined || editor === null) return undefined
-  try {
-    return editor.entries().find((entry) => entry.options?.id === MCP_ENTRY_ID)
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Read a row's current raw config.
- *
- * @param entry - Loader entry resolved by {@link mcpEntry}.
- * @returns the config object, never undefined.
- */
-function configOf(entry) {
-  const config = entry?.options?.config
-  return config !== null && typeof config === 'object' && !Array.isArray(config) ? config : {}
-}
-
-/**
  * Mask a stored key for display: first three characters and the last four.
  *
  * @param key - stored secret text.
@@ -143,15 +122,13 @@ function maskKey(key) {
 }
 
 /**
- * Find the mineru-mcp manifest by walking up from the served entry file.
+ * Read the installed mineru-mcp version by walking up from its entry file.
  *
- * @param config - the `mcp-mineru` row config.
+ * @param entryFile - path to `mineru-mcp/dist/index.js`.
  * @returns the installed mineru-mcp version, or `unknown`.
  */
-function mcpVersion(config) {
-  const args = Array.isArray(config.args) ? config.args : []
-  const entryFile = args.find((value) => typeof value === 'string' && value.toLowerCase().includes('mineru-mcp'))
-  if (entryFile === undefined) return 'unknown'
+function mcpVersion(entryFile) {
+  if (typeof entryFile !== 'string' || entryFile === '') return 'unknown'
   let directory = dirname(entryFile)
   for (let depth = 0; depth < 4; depth += 1) {
     try {
@@ -168,39 +145,268 @@ function mcpVersion(config) {
 }
 
 /**
+ * Whether the composed profile already declares a server named `mineru`.
+ * Checking declarations (not just the live manager list) closes the startup
+ * race where our plugin could register before a sibling server row does.
+ *
+ * @param ctx - Host plugin context.
+ * @returns true when another row or `servers` entry owns the name.
+ */
+function hasExternalMineruDeclaration(ctx) {
+  const editor = ctx.get('configEditor')
+  if (editor === undefined || editor === null || typeof editor.entries !== 'function') return false
+  try {
+    for (const entry of editor.entries()) {
+      const options = entry?.options
+      if (options === undefined || options === null) continue
+      const config = options.config
+      if (options.name === '@deepseek-ai/dsh-mcp-manager/server' && config?.serverName === SERVER_NAME) return true
+      if (options.name === '@deepseek-ai/dsh-mcp-client' && config?.serverName === SERVER_NAME) return true
+      if (options.name === '@deepseek-ai/dsh-mcp-manager') {
+        const servers = config?.servers
+        if (servers !== null && typeof servers === 'object') {
+          if (typeof servers.get === 'function') {
+            const value = servers.get()
+            if (value !== null && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, SERVER_NAME)) return true
+          } else if (Object.prototype.hasOwnProperty.call(servers, SERVER_NAME)) {
+            return true
+          }
+        }
+      }
+    }
+  } catch {
+    // An unavailable config editor falls back to the live manager list below.
+  }
+  return false
+}
+
+/**
+ * Own the plugin's attachment to the MCP manager: either this plugin's own
+ * registration, or an existing `mineru` server already declared by the profile.
+ *
+ * @param ctx - Host plugin context.
+ * @returns runtime state and a refresh function.
+ */
+function createRuntime(ctx) {
+  const state = {
+    scope: undefined,
+    manager: undefined,
+    registered: false,
+    lastError: '',
+    boundAt: 0,
+  }
+
+  /**
+   * Re-probe the runtime, attach to an existing `mineru` server when one is
+   * present, otherwise register our own through `ctx.mcpManager`.
+   *
+   * @returns the environment snapshot rendered by the settings page.
+   */
+  function refreshEnvironment(allowRegister = true) {
+    const detected = detectEnvironment()
+    const environment = {
+      ready: false,
+      node: detected.node,
+      nodeSource: detected.nodeSource,
+      entry: detected.entry,
+      entrySource: detected.entrySource,
+      detectedReady: detected.ready,
+      reason: detected.reason,
+      owned: false,
+      attached: false,
+    }
+    if (state.scope === undefined || state.manager === undefined) {
+      if (detected.ready) environment.reason = 'mcp-manager-missing'
+      return environment
+    }
+    let existing
+    try {
+      existing = state.manager.list().find((view) => view !== null && typeof view === 'object' && view.name === SERVER_NAME)
+    } catch {
+      existing = undefined
+    }
+    if (existing !== undefined) {
+      if (state.registered === true) {
+        state.lastError = ''
+        environment.ready = true
+        environment.reason = null
+        environment.owned = true
+        return environment
+      }
+      // The profile (or another plugin) already owns `mineru`; never fight over
+      // the name. Stay attached so the settings page can still manage the key.
+      state.registered = false
+      state.lastError = ''
+      environment.attached = true
+      const disabled = existing.status !== null && typeof existing.status === 'object' && existing.status.state === 'disabled'
+      environment.ready = !disabled
+      environment.reason = disabled ? 'external-disabled' : null
+      return environment
+    }
+    // No server currently uses the name; a previous registration is gone.
+    state.registered = false
+    if (hasExternalMineruDeclaration(ctx)) {
+      // Another row or the manager's own `servers` dictionary owns `mineru`.
+      // Stay attached; never race it for the name.
+      state.lastError = ''
+      environment.attached = true
+      environment.ready = connectionStatus(ctx)
+      environment.reason = environment.ready ? null : 'external-pending'
+      return environment
+    }
+    if (detected.ready !== true) return environment
+    if (allowRegister !== true || Date.now() - state.boundAt < REGISTRATION_GRACE_MS) {
+      environment.reason = 'registering'
+      return environment
+    }
+    try {
+      state.scope.mcpManager.register(SERVER_NAME, {
+        transport: 'stdio',
+        command: detected.node,
+        args: [detected.entry],
+        env: {
+          MINERU_API_KEY: '${credential:' + CREDENTIAL_REF + '}',
+        },
+        toolCallTimeoutMs: TOOL_CALL_TIMEOUT_MS,
+      })
+      state.registered = true
+      state.lastError = ''
+      environment.ready = true
+      environment.reason = null
+      environment.owned = true
+      ctx.logger?.info?.(`mineru: registered MCP server from ${detected.nodeSource}/${detected.entrySource}`)
+    } catch (error) {
+      state.registered = false
+      state.lastError = error instanceof Error ? error.message : String(error)
+      environment.reason = 'register-failed'
+      environment.error = state.lastError
+      ctx.logger?.warn?.(`mineru: MCP registration failed (${environment.error})`)
+    }
+    return environment
+  }
+
+  /**
+   * Bind to the mcp-manager service for the plugin's lifetime. A restarted
+   * manager re-runs this callback and registers the server again.
+   *
+   * @param scope - child context carrying `mcpManager`.
+   */
+  function bindManager(scope) {
+    state.scope = scope
+    state.manager = scope.mcpManager
+    state.boundAt = Date.now()
+    scope.effect(() => () => {
+      if (state.scope !== scope) return
+      state.scope = undefined
+      state.manager = undefined
+      state.registered = false
+      state.boundAt = 0
+    }, 'mineru: mcp manager binding')
+    // Defer until sibling declarations had a chance to register first.
+    const timer = setTimeout(() => {
+      if (state.scope === scope) refreshEnvironment()
+    }, REGISTRATION_GRACE_MS + 20)
+    scope.effect(() => () => clearTimeout(timer), 'mineru: registration timer')
+  }
+
+  return {
+    state,
+    refreshEnvironment,
+    bindManager,
+    canRegister: () => state.scope !== undefined && state.manager !== undefined,
+  }
+}
+
+/**
+ * Read API-key state from the credentials service without exposing the value.
+ *
+ * @param ctx - Host plugin context.
+ * @returns configured/masked key facts and whether the page may edit them.
+ */
+async function credentialStatus(ctx) {
+  const credentials = ctx.get('credentials')
+  if (credentials === undefined || credentials === null) {
+    return { keyConfigured: false, maskedKey: '', canEdit: false, available: false }
+  }
+  const available =
+    typeof credentials.resolve === 'function' &&
+    typeof credentials.set === 'function' &&
+    typeof credentials.unset === 'function'
+  let keyConfigured = false
+  let maskedKey = ''
+  let writable = available
+  try {
+    if (typeof credentials.describe === 'function') {
+      const info = await credentials.describe(CREDENTIAL_REF)
+      keyConfigured = info?.configured === true
+      writable = available && info?.writable !== false
+      if (typeof info?.masked === 'string') maskedKey = info.masked
+    }
+    if (available) {
+      const resolved = await credentials.resolve(CREDENTIAL_REF)
+      const value = typeof resolved === 'string' ? resolved : resolved?.value
+      if (typeof value === 'string' && value.trim() !== '') {
+        keyConfigured = true
+        if (maskedKey === '') maskedKey = maskKey(value)
+      }
+    }
+  } catch {
+    // Treat a failed read as unconfigured; the settings page shows the state.
+  }
+  return { keyConfigured, maskedKey, canEdit: writable, available }
+}
+
+/**
+ * Whether the MinerU tool is currently exposed or its managed server connected.
+ *
+ * @param ctx - Host plugin context.
+ * @returns true when the MCP connection answers.
+ */
+function connectionStatus(ctx) {
+  try {
+    const tools = ctx.get('tools')
+    if (tools !== undefined && tools !== null && typeof tools.get === 'function') {
+      if (tools.get(PRIMARY_TOOL) !== undefined) return true
+    }
+  } catch {
+    // Fall through to the manager status below.
+  }
+  try {
+    const manager = ctx.get('mcpManager')
+    if (manager !== undefined && manager !== null && typeof manager.list === 'function') {
+      const view = manager.list().find((entry) => entry !== null && typeof entry === 'object' && entry.name === SERVER_NAME)
+      if (view?.status?.state === 'connected') return true
+    }
+  } catch {
+    // No manager or no status yet.
+  }
+  return false
+}
+
+/**
  * Collect the facts the settings page renders. The key itself is never included.
  *
  * @param ctx - Host plugin context.
+ * @param runtime - state returned by {@link createRuntime}.
  * @returns the status payload.
  */
-function readStatus(ctx) {
-  const entry = mcpEntry(ctx)
-  const config = configOf(entry)
-  const env = config.env !== null && typeof config.env === 'object' ? config.env : {}
-  const key = typeof env.MINERU_API_KEY === 'string' ? env.MINERU_API_KEY.trim() : ''
-  const tools = ctx.get('tools')
-  let connected = false
-  try {
-    connected = tools !== undefined && tools.get(PRIMARY_TOOL) !== undefined
-  } catch {
-    connected = false
-  }
-  const environment = resolveEnvironment(config)
-  const editor = ctx.get('configEditor')
+async function readStatus(ctx, runtime) {
+  const environment = runtime.refreshEnvironment()
+  const credential = await credentialStatus(ctx)
+  const managerAvailable = runtime.canRegister()
   return {
     pluginVersion: PACKAGE_VERSION,
-    mcpVersion: mcpVersion(config),
-    connected,
-    keyConfigured: key !== '',
-    maskedKey: maskKey(key),
+    mcpVersion: mcpVersion(environment.entry),
+    connected: connectionStatus(ctx),
+    keyConfigured: credential.keyConfigured,
+    maskedKey: credential.maskedKey,
     environment,
     canConfigure:
       environment.ready !== true &&
-      editor !== undefined &&
-      entry !== undefined &&
-      environment.detectedReady === true,
-    canEdit: editor !== undefined,
-    entryAvailable: entry !== undefined,
+      environment.detectedReady === true &&
+      managerAvailable,
+    canEdit: credential.canEdit,
+    entryAvailable: managerAvailable,
   }
 }
 
@@ -223,115 +429,68 @@ function normalizeKey(value) {
 
 /**
  * Persist one key or clear the stored one, then return fresh status.
+ * An empty key calls `credentials.unset`, allowing an ambient env fallback.
  *
  * @param ctx - Host plugin context.
+ * @param runtime - state returned by {@link createRuntime}.
  * @param rawKey - submitted key text; empty clears it.
  * @returns the status payload on success, or a failure response.
  */
-async function saveKey(ctx, rawKey) {
+async function saveKey(ctx, runtime, rawKey) {
   const normalized = normalizeKey(rawKey)
   if (normalized.error !== undefined) return normalized.error
-  const editor = ctx.get('configEditor')
-  if (editor === undefined || editor === null) {
-    return failure('mineru/config-editor-missing', 'config-editor is not mounted in this profile')
-  }
-  const entry = mcpEntry(ctx)
-  if (entry === undefined) {
-    return failure('mineru/mcp-entry-missing', `Loader entry ${MCP_ENTRY_ID} is unavailable`)
+  const credentials = ctx.get('credentials')
+  if (
+    credentials === undefined ||
+    credentials === null ||
+    typeof credentials.set !== 'function' ||
+    typeof credentials.unset !== 'function'
+  ) {
+    return failure('mineru/credentials-missing', 'credentials service is not mounted in this profile')
   }
   try {
-    await editor.edit(entry, (current) => {
-      const base = current !== null && typeof current === 'object' && !Array.isArray(current) ? current : {}
-      const env = base.env !== null && typeof base.env === 'object' && !Array.isArray(base.env) ? { ...base.env } : {}
-      env.MINERU_API_KEY = normalized.key
-      return { ...base, env }
-    })
+    if (normalized.key === '') await credentials.unset(CREDENTIAL_REF)
+    else await credentials.set(CREDENTIAL_REF, normalized.key)
   } catch (error) {
     return failure('mineru/save-failed', error instanceof Error ? error.message : String(error))
   }
-  return readStatus(ctx)
+  return readStatus(ctx, runtime)
 }
 
 /**
- * Write the detected Node / mineru-mcp pair into the `mcp-mineru` row.
+ * Retry runtime detection and MCP registration once the user asks for it.
  *
  * @param ctx - Host plugin context.
+ * @param runtime - state returned by {@link createRuntime}.
  * @returns the refreshed status, or a failure response.
  */
-async function configureEnvironment(ctx) {
-  const editor = ctx.get('configEditor')
-  if (editor === undefined || editor === null) {
-    return failure('mineru/config-editor-missing', 'config-editor is not mounted in this profile')
+async function configureEnvironment(ctx, runtime) {
+  if (!runtime.canRegister()) {
+    return failure('mineru/mcp-manager-missing', 'mcp-manager is not mounted in this profile')
   }
-  const entry = mcpEntry(ctx)
-  if (entry === undefined) {
-    return failure('mineru/mcp-entry-missing', `Loader entry ${MCP_ENTRY_ID} is unavailable`)
-  }
-  const environment = resolveEnvironment(configOf(entry))
-  if (environment.ready === true) return readStatus(ctx)
+  const environment = runtime.refreshEnvironment()
+  if (environment.ready === true) return readStatus(ctx, runtime)
   if (environment.detectedReady !== true) {
-    return failure(
-      'mineru/environment-not-ready',
-      `runtime not detected: ${environment.reason ?? 'unknown'}`,
-      { reason: environment.reason ?? 'unknown' },
-    )
+    const reason = environment.reason ?? 'unknown'
+    return failure('mineru/environment-not-ready', `runtime not detected: ${reason}`, { reason })
   }
-  try {
-    await editor.edit(entry, (current) => {
-      const base = current !== null && typeof current === 'object' && !Array.isArray(current) ? current : {}
-      const args = Array.isArray(base.args) ? [...base.args] : []
-      if (args.length === 0) args.push('')
-      args[0] = environment.entry
-      return { ...base, command: environment.node, args }
-    })
-  } catch (error) {
-    return failure('mineru/configure-failed', error instanceof Error ? error.message : String(error))
+  if (environment.reason === 'register-failed' && typeof environment.error === 'string') {
+    return failure('mineru/configure-failed', environment.error)
   }
-  return readStatus(ctx)
-}
-
-/**
- * Fill the portable defaults once, when this machine offers a runtime.
- *
- * Deferred out of activation so the Loader is settled; a failure is logged and
- * leaves the one-click path in the settings page available.
- *
- * @param ctx - Host plugin context.
- */
-async function autoConfigure(ctx) {
-  try {
-    const editor = ctx.get('configEditor')
-    if (editor === undefined || editor === null) return
-    const entry = mcpEntry(ctx)
-    if (entry === undefined) return
-    const config = configOf(entry)
-    if (!isPortable(config)) return
-    const environment = resolveEnvironment(config)
-    if (environment.detectedReady !== true) {
-      ctx.logger?.warn?.(`mineru: runtime not detected (${environment.reason ?? 'unknown'})`)
-      return
-    }
-    await editor.edit(entry, (current) => {
-      const base = current !== null && typeof current === 'object' && !Array.isArray(current) ? current : {}
-      const args = Array.isArray(base.args) ? [...base.args] : []
-      if (args.length === 0) args.push('')
-      args[0] = environment.entry
-      return { ...base, command: environment.node, args }
-    })
-    ctx.logger?.info?.(`mineru: configured MCP runtime from ${environment.nodeSource}/${environment.entrySource}`)
-  } catch (error) {
-    ctx.logger?.warn?.(`mineru: automatic runtime configuration failed (${String(error)})`)
-  }
+  return failure('mineru/environment-not-ready', `runtime not registered: ${String(environment.reason ?? 'unknown')}`, {
+    reason: environment.reason ?? 'unknown',
+  })
 }
 
 /**
  * Dispatch one settings request.
  *
  * @param ctx - Host plugin context.
+ * @param runtime - state returned by {@link createRuntime}.
  * @param request - Fetch request from the authenticated `/api` bridge.
  * @returns the Fetch response.
  */
-async function handleState(ctx, request) {
+async function handleState(ctx, runtime, request) {
   if (request.method !== 'POST') {
     return failure('mineru/method-not-allowed', 'Only POST is supported')
   }
@@ -345,16 +504,16 @@ async function handleState(ctx, request) {
     return failure('mineru/invalid-body', 'Request body must be a JSON object')
   }
   try {
-    if (body.action === 'status') return jsonResponse({ ok: true, value: readStatus(ctx) })
+    if (body.action === 'status') return jsonResponse({ ok: true, value: await readStatus(ctx, runtime) })
     if (body.action === 'save') {
       if (typeof body.apiKey !== 'string') {
         return failure('mineru/invalid-key', 'apiKey must be a string')
       }
-      const result = await saveKey(ctx, body.apiKey)
+      const result = await saveKey(ctx, runtime, body.apiKey)
       return result instanceof Response ? result : jsonResponse({ ok: true, value: result })
     }
     if (body.action === 'configure') {
-      const result = await configureEnvironment(ctx)
+      const result = await configureEnvironment(ctx, runtime)
       return result instanceof Response ? result : jsonResponse({ ok: true, value: result })
     }
     return failure('mineru/unknown-action', `Unknown action ${String(body.action)}`)
@@ -370,7 +529,8 @@ export const inject = ['skills']
 export const name = 'mineru'
 
 /**
- * Register the embedded skill and the settings endpoint.
+ * Register the embedded skill, the settings endpoint, and the managed MCP
+ * server.
  *
  * @param ctx - Cordis context carrying `ctx.skills`.
  */
@@ -393,6 +553,8 @@ export function apply(ctx) {
     ctx.logger?.warn?.('mineru: skill file is empty')
   }
 
+  const runtime = createRuntime(ctx)
+
   ctx.inject(['connection'], (scope) => {
     scope.effect(
       () =>
@@ -400,22 +562,13 @@ export function apply(ctx) {
           path: ROUTE_PATH,
           methods: ['POST'],
           requestBody: 'buffered',
-          fetch: (request) => handleState(ctx, request),
+          fetch: (request) => handleState(ctx, runtime, request),
         }),
       'mineru: settings endpoint',
     )
   })
 
-  ctx.effect(() => {
-    const first = setTimeout(() => {
-      void autoConfigure(ctx)
-    }, 0)
-    const second = setTimeout(() => {
-      void autoConfigure(ctx)
-    }, 1500)
-    return () => {
-      clearTimeout(first)
-      clearTimeout(second)
-    }
-  }, 'mineru: runtime detection')
+  ctx.inject(['mcpManager'], (scope) => {
+    runtime.bindManager(scope)
+  })
 }

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "MinerU",
-    "description": "Parse PDFs, images, and Office files into Markdown through mineru-mcp, with a bundled mineru skill and automatic runtime detection; the settings page only needs the API key."
+    "description": "Parse PDFs, images, and Office files into Markdown through mineru-mcp registered with mcp-manager, with a bundled mineru skill and automatic runtime detection; the settings page only needs the API key."
   }
 }

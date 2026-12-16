@@ -1,25 +1,30 @@
 # @unison777/dsh-mineru
 
-MinerU 文档解析插件（DeepSeek Harness bundle）。把 `mineru-mcp` 通过
-`@deepseek-ai/dsh-mcp-client` 接进 DSH，并补上配置层做不到的东西：
+MinerU 文档解析插件（DeepSeek Harness bundle，适配 DSH `0.3.x`）。把 `mineru-mcp` 通过 DSH 的
+`mcp-manager` 接进来，并补上配置层做不到的东西：
 
+- **按 0.3 的方式接入 MCP**：Host 半在自身生命周期内调用 `ctx.mcpManager.register('mineru', …)`，
+  不再往 profile 里插入 `mcp-mineru` 配置行；工具仍是 `mcp__mineru__*` 共 8 个。
 - **开箱即用**：`mineru-mcp` 是本包依赖，安装时由 pnpm 一起装好；Host 半会自动探测
-  Node 运行时和 `mineru-mcp` 的入口，写进 `mcp-mineru` 行。用户通常只需要填 API Key。
-- **设置页**（`设置 → MinerU 文档解析`）：运行环境状态（附「一键配置」）、一个不回显
-  明文的 API Key 输入框、插件 / mineru-mcp / MCP 连接三项版本信息，以及 MinerU 官网、
+  Node 运行时和 `mineru-mcp` 的入口并完成注册。用户通常只需要填 API Key。
+- **设置页**（`插件 → MinerU 文档解析 → 包含的组件 mineru`，也会出现在「设置」里）：运行环境状态（附「一键配置」）、
+  一个不回显明文的 API Key 输入框、插件 / mineru-mcp / MCP 连接三项状态，以及 MinerU 官网、
   API Key、使用文档链接。
-- **mineru skill**：随插件注册进 skill 目录（`ctx.skills.register`），模型遇到
-  PDF/扫描件/Office 文档时按需加载，不用往 `~/.dsh/skills` 拷一份。
-
-模型看到的工具是 `mcp__mineru__*` 共 8 个，名称与参数完全由 MCP 服务器决定。
+- **密钥进凭据库**：API Key 写入 DSH 的 credentials 服务（`MINERU_API_KEY`），以
+  `${credential:MINERU_API_KEY}` 交给 mcp-client；不落 profile 的 YAML，页面只拿到掩码。
+- **mineru skill**：随插件注册进 skill 目录（`ctx.skills.register`），已按 `mineru-mcp` 当前的
+  8 个工具名更新，不用往 `~/.dsh/skills` 拷一份。
+- **不与已有配置打架**：如果 profile 已经声明了名为 `mineru` 的服务（例如 0.3 迁移后留下的
+  `mcp-server-mineru` 行或 `mcp-manager.servers.mineru`），插件会复用它、不再重复注册，
+  只继续提供设置页和 skill。
 
 > **隐私提示**：MinerU 是云端解析，文件会上传到 mineru.net。涉密材料请勿使用。
 
 ## 首次使用
 
 1. 安装 bundle（见下）；
-2. 打开 `设置 → MinerU 文档解析`：
-   - 「运行环境」应为 **已就绪**；如果不是，点 **一键配置**；
+2. 打开 `插件 → MinerU 文档解析`，在「包含的组件」里点 `mineru` 行（或打开「设置」里的同名页面）：
+   - 「运行环境」应为 **已就绪**；如果不是，点 **一键配置** 重试探测与注册；
 3. 在 `mineru.net` 申请 API Key，粘贴到 **API Key** 输入框并保存；
 4. 回到对话，让模型解析 PDF / 扫描件 / Office 文档。
 
@@ -33,27 +38,28 @@ MinerU 文档解析插件（DeepSeek Harness bundle）。把 `mineru-mcp` 通过
 github:unison777/dsh-mineru
 ```
 
-想锁定版本就在后面加 tag，例如 `github:unison777/dsh-mineru#v0.3.2`；不加则跟踪 `main`。
+想锁定版本就在后面加 tag，例如 `github:unison777/dsh-mineru#v0.3.3`；不加则跟踪 `main`。
+本地开发也可以直接把仓库目录作为本地 bundle 安装。
 
 装完确认：
 
-1. `cordis_inspect_query` → `Config.listConfigs` / `Tool.listTools` 里出现 `mcp__mineru__*`；
-2. `Slots.listSubTree` 的 `settings.section` 占用者里出现 `mineru`；
-3. 设置页的「运行环境」为已就绪。
+1. 插件列表里有 `mineru` 行且处于启用状态；
+2. 模型工具列表里出现 `mcp__mineru__mineru_parse` 等 8 个 `mcp__mineru__*` 工具；
+3. 设置页的「运行环境」为已就绪、「MCP 连接」为已连接。
 
-如果前两项都正常但「运行环境」显示未就绪、原因为 `no-entry`，说明插件没能定位
-`mineru-mcp`：在设置页点 **一键配置** 即可，或手动设 `MINERU_MCP_ENTRY`。
+如果运行环境显示未就绪、原因为 `no-entry`，说明插件没能定位 `mineru-mcp`：在设置页点
+**一键配置** 即可，或手动设 `MINERU_MCP_ENTRY`。
 
 ## 结构
 
 | 文件 | 作用 |
 |---|---|
-| `package.json` | bundle manifest：`dsh.bundle.patch`、`dsh.client`、依赖与展示元数据 |
-| `cordis.patch.yml` | 插入 `mcp-mineru`（MCP 连接）与 `mineru`（本包 host 半）两行 |
-| `index.js` | host 半：注册内嵌 skill；`/api/mineru/state` 提供状态、密钥保存、运行环境写入 |
+| `package.json` | bundle manifest：`dsh.bundle.patch`、`dsh.client`、`engines.dsh`、依赖与展示元数据 |
+| `cordis.patch.yml` | 只插入 `mineru`（本包 host 半）一行；MCP 服务由 host 半注册，不再有静态 `mcp-mineru` 行 |
+| `index.js` | host 半：注册内嵌 skill；绑定 `mcpManager` 注册/复用 `mineru` 服务；`/api/mineru/state` 提供状态、密钥保存、运行环境重试 |
 | `environment.js` | 运行环境探测：Node 候选 + `mineru-mcp` 入口解析 |
 | `client.js` | browser 半：注册 `settings.section` 设置页 |
-| `skill/SKILL.md` | skill 正文（frontmatter 的 description 进 skill 目录） |
+| `skill/SKILL.md` | 内嵌 `mineru` skill 正文（frontmatter 的 description 进 skill 目录） |
 | `locale/{zh,en}.json` | 插件管理器/设置里的标题与描述 |
 | `icon.svg` | 插件卡片图标 |
 
@@ -62,20 +68,22 @@ github:unison777/dsh-mineru
 页面通过同源 `POST /api/mineru/state` 与 Host 通信（经 `/api` 的浏览器登录态校验），
 支持三种动作：
 
-- `status`：版本、连接状态、运行环境、密钥掩码；
-- `save`：把 `env.MINERU_API_KEY` 写进 profile 的 `mcp-mineru` 行；
-- `configure`：把探测到的 `command` / `args` 写进同一行。
+- `status`：版本、连接状态、运行环境、密钥是否已配置与掩码；
+- `save`：`ctx.credentials.set('MINERU_API_KEY', …)` 保存密钥；传空串则 `unset`，回落到环境变量兜底；
+- `configure`：重新探测 Node / `mineru-mcp`，并在名字空闲时通过 `ctx.mcpManager` 注册服务。
 
-写入统一走 `ctx.configEditor.edit()`，Loader 重新加载该行，`dsh-mcp-client` 原地重连，
-**不需要重启**。完整密钥只留在 Host，页面只看到 `sk-…abcd` 这类掩码。
+完整密钥只进入 DSH 的凭据库，Host 只向页面返回 `sk-…abcd` 这类掩码。保存后 mcp-client
+按凭据轮换机制重连，**不需要重启**。
 
-设置页在 `connection` 服务就绪时注册接口；`config-editor` 缺失时只读并提示。
+如果 profile 里已经有名为 `mineru` 的 MCP 服务（`mcp-server-mineru` 行或
+`mcp-manager.servers.mineru`），插件只复用、不接管它的连接配置；此时设置页的密钥读写仍然作用于
+同一个 `MINERU_API_KEY`，足以让已有服务换用新 Key。
 
 ## 运行环境与依赖
 
 - `mineru-mcp` 声明在 `dependencies`，安装时由 pnpm 自动装好（含依赖约 19 MB，
   无原生编译）。本地 `link:` 安装不会自动装它的依赖，此时请用下面的环境变量或
-  profile 覆盖行指向已有的 `mineru-mcp`。
+  profile 覆盖指向已有的 `mineru-mcp`。
 - Host 半按以下顺序探测 Node，并用 `--version` 实测：
   1. `MINERU_NODE`；
   2. Host 自身是 node 时的 `process.execPath`；
@@ -85,27 +93,37 @@ github:unison777/dsh-mineru
   1. `MINERU_MCP_ENTRY`；
   2. 本包依赖 `mineru-mcp`：先按 `import.meta.url` 解析，再按
      `realpathSync.native` 得到的真实路径解析（pnpm 的 junction 只有后者能看到
-     `.pnpm/<id>/node_modules`）。
-  3. 仍未找到时，退回到包旁边常见的依赖布局。
-- 只有当前行仍是可移植默认值（`command: node`、`args: ['']`）时，激活后才会自动写入；
-  用户自定义过的路径不会被覆盖。自动探测失败时，设置页给「一键配置」按钮和失败原因。
-- 自动/一键配置会把 `mcp-mineru` 行整体写入 profile 覆盖（包括执行时的环境变量值）；
-  之后的 key 以设置页为准。
+     `.pnpm/<id>/node_modules`）；
+  3. 包旁边常见的依赖布局；
+  4. 既有独立安装 `$DSH_HOME/tools/mineru/node_modules/mineru-mcp/dist/index.js`（老版本迁移兜底）。
+- 只要探测成功，插件会在 `mcp-manager` 可用时自动注册 `mineru` 服务；用户自定义的
+  `MINERU_NODE` / `MINERU_MCP_ENTRY` 优先。若名字已被其他配置占用，插件不会抢名字。
+- 自动注册的条目参数：`transport: stdio`、`command`/`args` 来自探测结果、
+  `env.MINERU_API_KEY = '${credential:MINERU_API_KEY}'`、`toolCallTimeoutMs: 180000`。
 
 | 环境变量 | 默认 | 用途 |
 |---|---|---|
 | `MINERU_NODE` | 自动探测 | 覆盖 Node 可执行文件 |
 | `MINERU_MCP_ENTRY` | 自动探测 | 覆盖 `mineru-mcp/dist/index.js` 路径 |
-| `MINERU_API_KEY` | 空 | MinerU API Key（也可在设置页填写） |
+| `MINERU_API_KEY` | 空 | MinerU API Key（设置页保存的值会写入凭据库并优先于此） |
 
-升级 `mineru-mcp` 后路径不变；换目录时删掉 profile 里的覆盖行，让插件重新探测即可。
+升级 `mineru-mcp` 后路径不变；换目录时设对应环境变量或让插件重新探测即可。
+
+## 从旧版（≤0.3.2）升级
+
+- 目标运行时改为 DSH `0.3.x`（`0.3.0-rc.2` 上验证）；`engines.dsh` 为 `^0.3.0-rc.2`，
+  `engines.node` 为 `>=24`。依赖 `ctx.mcpManager`，不再支持没有该服务的 DSH 0.2.x。
+- 旧版会向 profile 写入 `mcp-mineru` 配置行/覆盖并把 API Key 明文放在 `env` 里。新版不再创建
+  这一行；升级后请删除 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里遗留的 `id: mcp-mineru`
+  配置块，并在新版设置页重新保存一次 API Key 到凭据库。
+- 如果升级前已经迁到原生 `mcp-server-mineru` 行，直接安装新版即可：插件会复用它，不会产生
+  重复的 `serverName: mineru`。
 
 ## 兼容性
 
-- 目标运行时：DSH `0.2.x`（`0.2.1-rc.3` 上验证）；`engines.node` 为 `>=24`。
-- 不声明 `peerDependencies`：DSH 安装时会逐个校验 `@deepseek-ai/dsh-*` 的 peer 范围，
-  写死后小版本升级就会被判为不兼容；本插件只依赖公开的 Host 服务
-  （`skills` / `connection` / `configEditor` / `tools`），不绑定具体版本。
+- 目标运行时：DSH `0.3.0-rc.2` 起（`0.3.x`），`engines.dsh: ^0.3.0-rc.2`。
+- 不声明 `peerDependencies`：只依赖公开的 Host 服务（`skills` / `mcpManager` / `connection` /
+  `credentials` / `tools`），不绑定具体 DSH 小版本。
 
 ## 许可
 

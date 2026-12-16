@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const STYLE_ID = '@unison777/dsh-mineru/settings.css'
-    const ENDPOINT = 'api/mineru/state'
+    const ENDPOINT = '/api/mineru/state'
 
     const CSS = [
       '.dshMinu_section{display:flex;flex-direction:column;width:100%;}',
@@ -58,7 +58,7 @@ window.__ModuleLoader__.load({
         leadText: '通过 mineru-mcp 把 PDF、扫描件、图片和 Office 文档解析成 Markdown，保留表格、公式与页码。',
         key: {
           title: 'API Key',
-          desc: '密钥只保存在本机 profile 配置里，页面不回显明文；保存后 MCP 连接会自动重连。',
+          desc: '密钥保存在 DSH 凭据库的 MINERU_API_KEY，不写进 profile 配置；页面不回显明文，保存后 MCP 连接会自动使用新值。',
           configured: '当前密钥',
           missing: '尚未配置密钥',
           placeholder: '粘贴 sk- 开头的 API Key',
@@ -67,8 +67,8 @@ window.__ModuleLoader__.load({
           saving: '保存中…',
           clear: '清除',
           confirmClear: '确认清除',
-          clearHint: '清除后 MinerU 工具仍会列出，但调用会返回鉴权错误。',
-          noEditor: '当前 profile 未加载 config-editor，暂时只能手动改配置。',
+          clearHint: '清除后 MinerU 工具仍在，但调用会返回鉴权错误。',
+          noEditor: '当前 profile 未加载 credentials 服务，暂时无法在这里保存密钥。',
         },
         version: {
           title: '版本信息',
@@ -82,14 +82,19 @@ window.__ModuleLoader__.load({
         },
         env: {
           title: '运行环境',
-          desc: '插件会自动探测 Node 与 mineru-mcp；正常安装后不需要手动填路径。',
+          desc: '插件会自动探测 Node 与 mineru-mcp，并通过 mcp-manager 注册服务；正常安装后不需要手动填路径。',
           ready: '已就绪',
           missing: '未就绪',
-          readyText: 'Node 和 mineru-mcp 都已找到，MCP 连接会自动建立。',
+          readyText: '运行环境已就绪，MinerU MCP 服务已由 mcp-manager 接入。',
           noNode: '没有找到可用的 Node 运行时。请安装 Node，或设置 MINERU_NODE 后重试。',
           noEntry: '没有找到 mineru-mcp。它应随插件自动安装；也可以设置 MINERU_MCP_ENTRY 指向 dist/index.js。',
-          notApplied: '已找到运行环境，点「一键配置」写入 MCP 配置。',
-          invalidConfig: '当前 MCP 配置里的路径不可用，点「一键配置」修复。',
+          notApplied: '已找到运行环境，点「一键配置」注册 MinerU MCP 服务。',
+          invalidConfig: '运行环境不可用，请检查 Node / mineru-mcp 后重试。',
+          noManager: '当前 profile 未加载 mcp-manager，无法注册 MinerU 服务。',
+          externalDisabled: 'Profile 里已有名为 mineru 的 MCP 配置，但它当前被停用；请先启用它，或移除后让本插件接管。',
+          externalPending: 'Profile 已声明名为 mineru 的 MCP 服务，正在等待它启动。',
+          registering: '正在注册 MinerU MCP 服务…',
+          registerFailed: '注册 MCP 服务失败：',
           configure: '一键配置',
           configuring: '配置中…',
           configured: '运行环境已写入，MCP 会自动重连。',
@@ -105,8 +110,9 @@ window.__ModuleLoader__.load({
           unauthorized: '页面登录状态已失效，请刷新页面后重试。',
           missing: '保存接口不可用：Host 半还没加载。请重启 DeepSeek Harness 后再试。',
           invalidKey: 'Key 格式看起来不对：请粘贴完整的 sk- 密钥，不要带空格。',
-          noEditor: '当前 profile 未加载 config-editor，无法写入配置。',
-          noEntry: '找不到 mcp-mineru 配置行，请确认插件仍启用。',
+          noEditor: '当前 profile 未加载 credentials 服务，无法保存密钥。',
+          noEntry: '找不到可用的 mcp-manager，请确认插件仍启用。',
+          noManager: '当前 profile 未加载 mcp-manager，无法注册服务；点「刷新」或重启后再试。',
           saveFailed: '写入配置失败：',
           configureFailed: '运行环境写入失败：',
           statusFailed: '读取插件状态失败。',
@@ -119,7 +125,7 @@ window.__ModuleLoader__.load({
         leadText: 'Parse PDFs, scans, images, and Office files into Markdown through mineru-mcp, keeping tables, formulas, and page numbers.',
         key: {
           title: 'API key',
-          desc: 'The key stays in this machine’s profile config and is never echoed back; saving reconnects the MCP server.',
+          desc: 'The key is stored as MINERU_API_KEY in DSH’s credentials store, never in profile config and never echoed back; saving takes effect on the live MCP connection.',
           configured: 'Stored key',
           missing: 'No key configured',
           placeholder: 'Paste the sk- API key',
@@ -129,7 +135,7 @@ window.__ModuleLoader__.load({
           clear: 'Clear',
           confirmClear: 'Confirm clear',
           clearHint: 'Clearing keeps the MinerU tools listed, but calls fail authentication.',
-          noEditor: 'This profile has no config-editor, so the key cannot be written here.',
+          noEditor: 'This profile has no credentials service, so the key cannot be saved here.',
         },
         version: {
           title: 'Versions',
@@ -143,14 +149,19 @@ window.__ModuleLoader__.load({
         },
         env: {
           title: 'Runtime',
-          desc: 'The plugin detects Node and mineru-mcp automatically; a normal install needs no manual paths.',
+          desc: 'The plugin detects Node and mineru-mcp automatically and registers the server through mcp-manager; a normal install needs no manual paths.',
           ready: 'Ready',
           missing: 'Not ready',
-          readyText: 'Node and mineru-mcp were found; the MCP connection starts automatically.',
+          readyText: 'The runtime is ready; mcp-manager has attached the MinerU MCP server.',
           noNode: 'No usable Node runtime was found. Install Node, or set MINERU_NODE and retry.',
           noEntry: 'mineru-mcp was not found. It should install with the plugin; alternatively set MINERU_MCP_ENTRY to dist/index.js.',
-          notApplied: 'A runtime was found. Click “Configure” to write it into the MCP row.',
-          invalidConfig: 'The current MCP paths are unusable. Click “Configure” to repair them.',
+          notApplied: 'A runtime was found. Click “Configure” to register the MinerU MCP server.',
+          invalidConfig: 'The runtime is unusable. Check Node and mineru-mcp, then retry.',
+          noManager: 'This profile has no mcp-manager, so the MinerU server cannot be registered.',
+          externalDisabled: 'An existing MCP entry named mineru is disabled in this profile; enable it, or remove it so this plugin can take over.',
+          externalPending: 'The profile already declares an MCP server named mineru; waiting for it to start.',
+          registering: 'Registering the MinerU MCP server…',
+          registerFailed: 'Registering the MCP server failed: ',
           configure: 'Configure',
           configuring: 'Configuring…',
           configured: 'Runtime written; the MCP connection reconnects automatically.',
@@ -166,8 +177,9 @@ window.__ModuleLoader__.load({
           unauthorized: 'This page is no longer signed in. Reload the page and retry.',
           missing: 'Save endpoint unavailable: the Host half is not loaded yet. Restart DeepSeek Harness and retry.',
           invalidKey: 'That does not look like a key: paste the complete sk- value without spaces.',
-          noEditor: 'This profile has no config-editor, so configuration cannot be written.',
-          noEntry: 'The mcp-mineru row is missing; check the plugin is still enabled.',
+          noEditor: 'This profile has no credentials service, so the key cannot be saved.',
+          noEntry: 'No usable mcp-manager was found; check the plugin is still enabled.',
+          noManager: 'This profile has no mcp-manager, so the server cannot be registered; refresh or restart and retry.',
           saveFailed: 'Writing configuration failed: ',
           configureFailed: 'Writing the runtime failed: ',
           statusFailed: 'Reading plugin status failed.',
@@ -270,12 +282,17 @@ window.__ModuleLoader__.load({
       if (code === 'http/unauthorized') return errors.unauthorized
       if (code === 'http/missing') return errors.missing
       if (code === 'mineru/invalid-key') return errors.invalidKey
-      if (code === 'mineru/config-editor-missing') return errors.noEditor
+      if (code === 'mineru/credentials-missing' || code === 'mineru/config-editor-missing') return errors.noEditor
+      if (code === 'mineru/mcp-manager-missing') return errors.noManager
       if (code === 'mineru/mcp-entry-missing') return errors.noEntry
       if (code === 'mineru/environment-not-ready') {
         const reason = error !== null && typeof error === 'object' ? error.details?.reason : undefined
         if (reason === 'no-node') return text.env.noNode
         if (reason === 'no-entry') return text.env.noEntry
+        if (reason === 'mcp-manager-missing') return text.env.noManager
+        if (reason === 'external-disabled') return text.env.externalDisabled
+        if (reason === 'external-pending') return text.env.externalPending
+        if (reason === 'registering') return text.env.registering
         return text.env.notApplied
       }
       if (code === 'mineru/configure-failed') {
@@ -286,6 +303,28 @@ window.__ModuleLoader__.load({
         return `${errors.saveFailed}${error instanceof Error ? error.message : String(error)}`
       }
       return errors.generic
+    }
+
+    /**
+     * Describe the runtime snapshot returned by the Host.
+     *
+     * @param environment - status.environment.
+     * @param text - active dictionary.
+     * @returns the display text.
+     */
+    function environmentMessageFor(environment, text) {
+      if (environment.ready === true) return text.env.readyText
+      if (environment.reason === 'no-node') return text.env.noNode
+      if (environment.reason === 'no-entry') return text.env.noEntry
+      if (environment.reason === 'invalid-config') return text.env.invalidConfig
+      if (environment.reason === 'mcp-manager-missing') return text.env.noManager
+      if (environment.reason === 'external-disabled') return text.env.externalDisabled
+      if (environment.reason === 'external-pending') return text.env.externalPending
+      if (environment.reason === 'registering') return text.env.registering
+      if (environment.reason === 'register-failed') {
+        return `${text.env.registerFailed}${typeof environment.error === 'string' ? environment.error : ''}`
+      }
+      return text.env.notApplied
     }
 
     /** One titled row of the settings page. */
@@ -451,15 +490,7 @@ window.__ModuleLoader__.load({
           ? ''
           : environment === null
             ? text.version.loading
-            : environmentReady
-              ? text.env.readyText
-              : environment.reason === 'no-node'
-                ? text.env.noNode
-                : environment.reason === 'no-entry'
-                  ? text.env.noEntry
-                  : environment.reason === 'invalid-config'
-                    ? text.env.invalidConfig
-                    : text.env.notApplied
+            : environmentMessageFor(environment, text)
 
         return h(
           'div',
@@ -585,6 +616,22 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Normalize a slot registration/injection result into one disposer.
+     *
+     * @param value - a function or an iterable of disposers.
+     * @returns cleanup function.
+     */
+    function disposeOf(value) {
+      if (typeof value === 'function') return value
+      return function () {
+        if (!value || typeof value[Symbol.iterator] !== 'function') return
+        for (const disposer of value) {
+          if (typeof disposer === 'function') disposer()
+        }
+      }
+    }
+
     return {
       inject: ['slots', 'locale'],
       /**
@@ -594,19 +641,25 @@ window.__ModuleLoader__.load({
        */
       apply(ctx) {
         ctx.effect(installStyles, 'mineru: settings styles')
+        const slots = (typeof ctx.get === 'function' ? ctx.get('slots') : undefined) || ctx.slots
+        if (!slots || typeof slots.inject !== 'function' || typeof slots.register !== 'function') {
+          console.warn('[dsh-mineru] slots service unavailable; settings section skipped')
+          return
+        }
         ctx.effect(
           () =>
-            ctx.slots.inject('settings.section', () =>
-              ctx.slots.register(
+            disposeOf(slots.inject('settings.section', () =>
+              slots.register(
                 {
                   name: 'settings.section',
                   id: 'mineru',
+                  module: '@unison777/dsh-mineru',
                   order: 30,
                   label: () => contentOf(ctx.locale.getSnapshot()).nav,
                 },
                 createSection(ctx),
               ),
-            ),
+            )),
           'mineru: settings section',
         )
       },
