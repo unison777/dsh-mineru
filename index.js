@@ -474,40 +474,63 @@ async function startUpdateAction(ctx, runtime) {
   })
   const spec = `github:${GITHUB_REPO}#${targetTag}`
   const expected = { name: PACKAGE_NAME, version: targetVersion }
-  void Promise.resolve()
-    .then(() => manager.installBundle(spec, { enabled: true, expected }))
-    .then(
-      (result) => {
-        const application = result !== null && typeof result === 'object' ? result.application : undefined
-        if (application === 'applied' || application === 'restart-required' || application === 'overridden') {
-          Object.assign(state, {
-            phase: 'updated',
-            hasUpdate: false,
-            application,
-            restartRequired: application === 'restart-required',
-            error: '',
-            finishedAt: Date.now(),
-          })
-        } else {
-          Object.assign(state, {
-            phase: 'failed',
-            hasUpdate: true,
-            application: application ?? 'failed',
-            error: describeChangeFailure(result),
-            finishedAt: Date.now(),
-          })
-        }
-      },
-      (error) => {
+  void (async () => {
+    let previousSpec = `github:${GITHUB_REPO}#v${PACKAGE_VERSION}`
+    try {
+      const listed = await manager.listBundles({ names: [PACKAGE_NAME] })
+      const source = Array.isArray(listed) && listed[0] !== null && typeof listed[0] === 'object'
+        ? listed[0].source
+        : undefined
+      if (typeof source === 'string' && source.trim() !== '') previousSpec = source.trim()
+    } catch {
+      // Fall back to the GitHub tag matching the running package version.
+    }
+    let removed = false
+    try {
+      const removal = await manager.removeBundle(PACKAGE_NAME)
+      const removalApplication = removal !== null && typeof removal === 'object' ? removal.application : undefined
+      if (removalApplication === 'failed' || removalApplication === 'cancelled') {
+        throw new Error(describeChangeFailure(removal))
+      }
+      removed = true
+      const result = await manager.installBundle(spec, { enabled: true, expected })
+      const application = result !== null && typeof result === 'object' ? result.application : undefined
+      if (application === 'applied' || application === 'restart-required' || application === 'overridden') {
         Object.assign(state, {
-          phase: 'failed',
-          hasUpdate: true,
-          application: 'failed',
-          error: shortenDiagnostic(error instanceof Error ? error.message : String(error)),
+          phase: 'updated',
+          hasUpdate: false,
+          application,
+          restartRequired: application === 'restart-required',
+          error: '',
           finishedAt: Date.now(),
         })
-      },
-    )
+        return
+      }
+      throw new Error(describeChangeFailure(result))
+    } catch (error) {
+      let message = error instanceof Error ? error.message : String(error)
+      if (removed) {
+        try {
+          const restored = await manager.installBundle(previousSpec, { enabled: true })
+          const restoredApplication = restored !== null && typeof restored === 'object' ? restored.application : undefined
+          if (restoredApplication === 'applied' || restoredApplication === 'restart-required' || restoredApplication === 'overridden') {
+            message += ' (previous version restored)'
+          } else {
+            message += ` (restore failed: ${describeChangeFailure(restored)})`
+          }
+        } catch (restoreError) {
+          message += ` (restore failed: ${shortenDiagnostic(restoreError instanceof Error ? restoreError.message : String(restoreError), 300)})`
+        }
+      }
+      Object.assign(state, {
+        phase: 'failed',
+        hasUpdate: true,
+        application: 'failed',
+        error: shortenDiagnostic(message),
+        finishedAt: Date.now(),
+      })
+    }
+  })()
   return readStatus(ctx, runtime)
 }
 

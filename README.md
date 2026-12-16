@@ -40,7 +40,7 @@ MinerU 文档解析插件（DeepSeek Harness bundle，适配 DSH `0.3.x`）。�
 github:unison777/dsh-mineru
 ```
 
-想锁定版本就在后面加 tag，例如 `github:unison777/dsh-mineru#v0.3.4`；不加则跟踪 `main`。
+想锁定版本就在后面加 tag，例如 `github:unison777/dsh-mineru#v0.3.5`；不加则跟踪 `main`。
 本地开发也可以直接把仓库目录作为本地 bundle 安装。
 
 装完确认：
@@ -57,8 +57,9 @@ github:unison777/dsh-mineru
 打开 MinerU 设置页的「插件更新」行：
 
 1. 点 **检查更新**：插件用 `git ls-remote --tags` 读取 GitHub 的 tags，按 semver 选出最新版本并与当前版本比较。
-2. 有新版本时 **更新** 按钮会亮起：点击后 Host 半调用 `ctx.pluginManager.installBundle()`，
-   以 `github:unison777/dsh-mineru#v<最新版本>` 安装并触发热重载；期间页面轮询状态，完成后显示新版本。
+2. 有新版本时 **更新** 按钮会亮起：点击后 Host 半先 `removeBundle` 卸载旧版，再调用
+   `ctx.pluginManager.installBundle()` 以 `github:unison777/dsh-mineru#v<最新版本>` 安装并触发热重载；
+   安装失败会尝试装回旧版本。期间页面轮询状态，完成后显示新版本。
 3. **前往 GitHub** 会在新窗口打开仓库主页。
 
 更新只接受 `vX.Y.Z` 形式的 release tag，并会校验安装出的包名与版本；失败时页面显示插件管理器或 pnpm 的诊断。
