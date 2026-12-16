@@ -40,7 +40,7 @@ MinerU 文档解析插件（DeepSeek Harness bundle，适配 DSH `0.3.x`）。�
 github:unison777/dsh-mineru
 ```
 
-想锁定版本就在后面加 tag，例如 `github:unison777/dsh-mineru#v0.3.5`；不加则跟踪 `main`。
+想锁定版本就在后面加 tag，例如 `github:unison777/dsh-mineru#v0.3.6`；不加则跟踪 `main`。
 本地开发也可以直接把仓库目录作为本地 bundle 安装。
 
 装完确认：

@@ -461,6 +461,10 @@ window.__ModuleLoader__.load({
         const update = status === null ? null : status.update ?? null
         const updatePhase = update === null ? 'none' : update.phase
         const updating = updatePhase === 'updating'
+        const updateJustFinished = updatePhase === 'updated' && update !== null
+          && typeof update.finishedAt === 'number' && update.finishedAt > 0
+          && Date.now() - update.finishedAt < 15000
+        const shouldPollUpdate = updating || (updateJustFinished && status !== null && status.connected !== true)
 
         React.useEffect(
           () => ctx.locale.subscribe(() => setSnapshot(ctx.locale.getSnapshot())),
@@ -551,14 +555,14 @@ window.__ModuleLoader__.load({
         }, [refreshTick])
 
         React.useEffect(() => {
-          if (updatePhase !== 'updating') return undefined
+          if (!shouldPollUpdate) return undefined
           let alive = true
           let attempts = 0
           const timer = setInterval(() => {
             attempts += 1
-            if (attempts > 120) {
+            if (attempts > (updating ? 120 : 12)) {
               clearInterval(timer)
-              if (alive) setUpdateError(contentOf(ctx.locale.getSnapshot()).update.timeout)
+              if (alive && updating) setUpdateError(contentOf(ctx.locale.getSnapshot()).update.timeout)
               return
             }
             request('status').then(
@@ -578,7 +582,7 @@ window.__ModuleLoader__.load({
             alive = false
             clearInterval(timer)
           }
-        }, [updatePhase])
+        }, [shouldPollUpdate])
 
         const checkUpdate = async () => {
           if (busy || checkingUpdate || updating) return
