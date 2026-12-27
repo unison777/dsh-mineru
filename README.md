@@ -1,9 +1,9 @@
 # @unison777/dsh-mineru
 
-MinerU 文档解析插件（DeepSeek Harness bundle，适配 DSH `0.3.x`）。把 `mineru-mcp` 通过 DSH 的
+MinerU 文档解析插件（DeepSeek Harness bundle，适配 DSH `0.4.0-rc.1`）。把 `mineru-mcp` 通过 DSH 的
 `mcp-manager` 接进来，并补上配置层做不到的东西：
 
-- **按 0.3 的方式接入 MCP**：Host 半在自身生命周期内调用 `ctx.mcpManager.register('mineru', …)`，
+- **接入 MCP**：Host 半在自身生命周期内调用 `ctx.mcpManager.register('mineru', …)`，
   不再往 profile 里插入 `mcp-mineru` 配置行；工具仍是 `mcp__mineru__*` 共 8 个。
 - **开箱即用**：`mineru-mcp` 是本包依赖，安装时由 pnpm 一起装好；Host 半会自动探测
   Node 运行时和 `mineru-mcp` 的入口并完成注册。用户通常只需要填 API Key。
@@ -40,7 +40,7 @@ MinerU 文档解析插件（DeepSeek Harness bundle，适配 DSH `0.3.x`）。�
 github:unison777/dsh-mineru
 ```
 
-想锁定版本就在后面加 tag，例如 `github:unison777/dsh-mineru#v0.3.6`；不加则跟踪 `main`。
+想锁定版本就在后面加 tag，例如 `github:unison777/dsh-mineru#v0.4.0-rc.1`；不加则跟踪 `main`。
 本地开发也可以直接把仓库目录作为本地 bundle 安装。
 
 装完确认：
@@ -62,7 +62,7 @@ github:unison777/dsh-mineru
    安装失败会尝试装回旧版本。期间页面轮询状态，完成后显示新版本。
 3. **前往 GitHub** 会在新窗口打开仓库主页。
 
-更新只接受 `vX.Y.Z` 形式的 release tag，并会校验安装出的包名与版本；失败时页面显示插件管理器或 pnpm 的诊断。
+更新接受 `vX.Y.Z` 或 `vX.Y.Z-rc.N` 形式的 release tag，并会校验安装出的包名与版本；失败时页面显示插件管理器或 pnpm 的诊断。
 
 ## 结构
 
@@ -123,10 +123,10 @@ github:unison777/dsh-mineru
 
 升级 `mineru-mcp` 后路径不变；换目录时设对应环境变量或让插件重新探测即可。
 
-## 从旧版（≤0.3.2）升级
+## 从旧版（≤0.3.6）升级
 
-- 目标运行时改为 DSH `0.3.x`（`0.3.0-rc.2` 上验证）；`engines.dsh` 为 `^0.3.0-rc.2`，
-  `engines.node` 为 `>=24`。依赖 `ctx.mcpManager`，不再支持没有该服务的 DSH 0.2.x。
+- 当前版本的目标运行时为 DSH `0.4.0-rc.1` 起（`engines.dsh: ^0.4.0-rc.1`），`engines.node` 为 `>=24`。
+  依赖 `ctx.mcpManager`，不再支持没有该服务的 DSH 0.2.x。
 - 旧版会向 profile 写入 `mcp-mineru` 配置行/覆盖并把 API Key 明文放在 `env` 里。新版不再创建
   这一行；升级后请删除 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里遗留的 `id: mcp-mineru`
   配置块，并在新版设置页重新保存一次 API Key 到凭据库。
@@ -135,7 +135,7 @@ github:unison777/dsh-mineru
 
 ## 兼容性
 
-- 目标运行时：DSH `0.3.0-rc.2` 起（`0.3.x`），`engines.dsh: ^0.3.0-rc.2`。
+- 目标运行时：DSH `0.4.0-rc.1` 起，`engines.dsh: ^0.4.0-rc.1`。
 - 不声明 `peerDependencies`：只依赖公开的 Host 服务（`skills` / `mcpManager` / `connection` /
   `credentials` / `tools`），不绑定具体 DSH 小版本。
 

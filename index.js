@@ -1,5 +1,5 @@
 /**
- * Host half of the MinerU bundle for DSH 0.3.x.
+ * Host half of the MinerU bundle for DSH 0.4.x.
  *
  * Three contributions:
  * - the embedded `mineru` skill, so any session can load the MinerU workflow on
